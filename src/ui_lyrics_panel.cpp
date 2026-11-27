@@ -403,9 +403,10 @@ UINT LyricPanel::OnNonClientHitTest(CPoint /*point*/)
     return 0;
 }
 
-LRESULT LyricPanel::OnTimer(WPARAM /*wParam*/)
+LRESULT LLRESULT LyricPanel::OnTimer(WPARAM id_timer)
 {
     Invalidate();
+    on_panel_timer(static_cast<UINT_PTR>(id_timer));
     return 0;
 }
 

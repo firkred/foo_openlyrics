@@ -28,6 +28,8 @@ static const GUID GUID_EXTERNAL_WINDOW_PREVIOUS_X = { 0x9f9f3255, 0xefd2, 0x4cbd
 static const GUID GUID_EXTERNAL_WINDOW_PREVIOUS_Y = { 0x203d9d71, 0x7ee3, 0x4f36, { 0xb4, 0xe, 0x6e, 0x3e, 0x28, 0x76, 0xa0, 0x3a } };
 static const GUID GUID_EXTERNAL_WINDOW_PREVIOUS_SIZE_X = { 0x66fabbce, 0x2594, 0x426a, { 0xa0, 0x9d, 0x2e, 0xa5, 0x53, 0x8d, 0x8f, 0x10 } };
 static const GUID GUID_EXTERNAL_WINDOW_PREVIOUS_SIZE_Y = { 0x808ad0e1, 0xb60c, 0x4c77, { 0xb9, 0xb7, 0x5e, 0xe3, 0xaa, 0xc7, 0x2a, 0xfb } };
+static const GUID GUID_DESKTOP_HIDE_ON_FULLSCREEN = { 0x1c44a2d1, 0x8f3d, 0x4f2a, { 0xb9, 0x11, 0x3d, 0x4e, 0x5f, 0x6a, 0x7b, 0x8c } };
+static const GUID GUID_DESKTOP_ALWAYS_ON_TOP = { 0x2d55b3e2, 0x904e, 0x4f7b, { 0xba, 0x22, 0x4e, 0x5f, 0x6a, 0x7b, 0x8c, 0x9d } };
 // clang-format on
 
 static cfg_int_t<uint64_t> cfg_external_window_was_open(GUID_EXTERNAL_WINDOW_WAS_OPEN, 0);
@@ -35,6 +37,8 @@ static cfg_int_t<int> cfg_external_window_previous_x(GUID_EXTERNAL_WINDOW_PREVIO
 static cfg_int_t<int> cfg_external_window_previous_y(GUID_EXTERNAL_WINDOW_PREVIOUS_Y, 0);
 static cfg_int_t<int> cfg_external_window_previous_size_x(GUID_EXTERNAL_WINDOW_PREVIOUS_SIZE_X, 640);
 static cfg_int_t<int> cfg_external_window_previous_size_y(GUID_EXTERNAL_WINDOW_PREVIOUS_SIZE_Y, 640);
+static cfg_int_t<int> cfg_desktop_hide_on_fullscreen(GUID_DESKTOP_HIDE_ON_FULLSCREEN, 1);
+static cfg_int_t<int> cfg_desktop_always_on_top(GUID_DESKTOP_ALWAYS_ON_TOP, 1);
 
 const float CLOSE_BTN_RADIUS = 32.0f;
 
@@ -157,7 +161,7 @@ void ExternalLyricWindow::SetUp()
     //       CreateWindow then it would create a window that is slightly smaller than we
     //       intended, and that size would be saved so the next window would again be
     //       slightly smaller etc until we have just a thin line for our window.
-    BOOL success = SetWindowPos(HWND_TOPMOST, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE);
+    BOOL success = SetWindowPos(cfg_desktop_always_on_top.get_value() ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE);
     if(!success)
     {
         const auto GetLastErrorString = []() -> const char*
@@ -599,37 +603,45 @@ void ExternalLyricWindow::DrawNoLyrics(D2DTextRenderContext& render)
 
 void ExternalLyricWindow::DrawUntimedLyrics(LyricData& lyrics, D2DTextRenderContext& render)
 {
-    TIME_FUNCTION();
-    double track_fraction = 0.0;
-    if(preferences::display::scroll_type() == LineScrollType::Automatic)
-    {
-        const PlaybackTimeInfo playback_time = get_playback_time();
-        track_fraction = playback_time.current_time / playback_time.track_length;
-    }
-
     const D2D1_SIZE_F canvas_size = render.device->GetSize();
-    const int total_height = std::accumulate(
-        lyrics.lines.begin(),
-        lyrics.lines.end(),
-        0,
-        [&render, canvas_size](int x, const LyricDataLine& line)
-        { return x + ComputeWrappedLyricLineHeight(render, canvas_size, line.text); });
-    const int total_scrollable_height = total_height - (render.font_ascent_px + render.font_descent_px)
-                                        - preferences::display::linegap();
 
-    int origin_y = get_text_origin_y(canvas_size, render.font_ascent_px, render.font_descent_px);
-    origin_y -= int(track_fraction * total_scrollable_height);
-
-    for(const LyricDataLine& line : lyrics.lines)
+    int current_index = 0;
+    if(!lyrics.lines.empty())
     {
-        int wrapped_line_height = DrawWrappedLyricLine(render, canvas_size, line.text, origin_y);
-        if(wrapped_line_height <= 0)
+        double track_fraction = 0.0;
+        if(preferences::display::scroll_type() == LineScrollType::Automatic)
         {
-            LOG_WARN("Failed to draw unsynced text: 0x%x", GetLastError());
-            break;
+            const PlaybackTimeInfo playback_time = get_playback_time();
+            if(playback_time.track_length > 0.0)
+            {
+                track_fraction = playback_time.current_time / playback_time.track_length;
+            }
         }
-        origin_y += wrapped_line_height;
+        const double total_height = std::accumulate(
+            lyrics.lines.begin(), lyrics.lines.end(), 0.0,
+            [&render, canvas_size](double x, const LyricDataLine& line)
+            { return x + ComputeWrappedLyricLineHeight(render, canvas_size, line.text); });
+        const double target = total_height * track_fraction;
+        double acc = 0.0;
+        current_index = static_cast<int>(lyrics.lines.size()) - 1;
+        for(size_t i = 0; i < lyrics.lines.size(); i++)
+        {
+            const double h = ComputeWrappedLyricLineHeight(render, canvas_size, lyrics.lines[i].text);
+            if(target < acc + h)
+            {
+                current_index = static_cast<int>(i);
+                break;
+            }
+            acc += h;
+        }
     }
+    const std::tstring current_line = lyrics.lines.empty() ? std::tstring() : lyrics.lines[static_cast<size_t>(current_index)].text;
+    std::tstring next_line;
+    if(static_cast<size_t>(current_index + 1) < lyrics.lines.size())
+    {
+        next_line = lyrics.lines[static_cast<size_t>(current_index + 1)].text;
+    }
+    DrawKaraokeLinePair(render, canvas_size, current_line, next_line);
 }
 
 struct LyricScrollPosition
@@ -658,71 +670,63 @@ static LyricScrollPosition get_scroll_position(const LyricData& lyrics, double c
     return { active_line_index, next_line_scroll_factor };
 }
 
-void ExternalLyricWindow::DrawTimestampedLyrics(D2DTextRenderContext& render)
+void // [desktop lyrics] KTV 双行: 当前行大字高亮居中, 下一行预告
+static void DrawKaraokeLinePair(D2DTextRenderContext& render,
+                                const D2D1_SIZE_F canvas_size,
+                                const std::tstring& current_line,
+                                const std::tstring& next_line)
+{
+    const t_ui_color hl_colour = preferences::display::highlight_colour();
+    const t_ui_color next_text_colour = preferences::display::past_text_colour();
+
+    const int cur_height = ComputeWrappedLyricLineHeight(render, canvas_size, current_line);
+    const int next_height = next_line.empty() ? 0 : ComputeWrappedLyricLineHeight(render, canvas_size, next_line);
+    const int pair_height = cur_height + ((next_height > 0) ? preferences::display::linegap() : 0);
+
+    int origin_y = get_text_origin_y(canvas_size, render.font_ascent_px, render.font_descent_px);
+    origin_y -= pair_height / 2;
+
+    if(!current_line.empty())
+    {
+        render.brush->SetColor(colour_gdi2dx(hl_colour));
+        const int drawn = DrawWrappedLyricLine(render, canvas_size, current_line, origin_y);
+        origin_y += drawn;
+        if(drawn <= 0)
+        {
+            LOG_ERROR("Failed to draw karaoke active line");
+            return;
+        }
+    }
+    if(!next_line.empty())
+    {
+        origin_y += preferences::display::linegap();
+        render.brush->SetColor(colour_gdi2dx(next_text_colour));
+        DrawWrappedLyricLine(render, canvas_size, next_line, origin_y);
+    }
+}
+
+ExternalLyricWindow::DrawTimestampedLyrics(D2DTextRenderContext& render)
 {
     const D2D1_SIZE_F canvas_size = render.device->GetSize();
-
-    const t_ui_color past_text_colour = preferences::display::past_text_colour();
-    const t_ui_color main_text_colour = preferences::display::main_text_colour();
-    const t_ui_color hl_colour = preferences::display::highlight_colour();
 
     const PlaybackTimeInfo playback_time = get_playback_time();
     const double scroll_time = preferences::display::scroll_time_seconds();
     const LyricScrollPosition scroll = get_scroll_position(m_lyrics, playback_time.current_time, scroll_time);
 
-    const double fade_duration = preferences::display::highlight_fade_seconds();
-    const LyricScrollPosition fade = get_scroll_position(m_lyrics, playback_time.current_time, fade_duration);
-
-    int text_height_above_active_line = 0;
-    int active_line_height = 0;
-    if(scroll.active_line_index >= 0)
-    {
-        for(int i = 0; i < scroll.active_line_index; i++)
-        {
-            text_height_above_active_line += ComputeWrappedLyricLineHeight(render, canvas_size, m_lyrics.lines[i].text);
-        }
-        active_line_height = ComputeWrappedLyricLineHeight(render,
-                                                           canvas_size,
-                                                           m_lyrics.lines[scroll.active_line_index].text);
-    }
-
-    int next_line_scroll = (int)((double)active_line_height * scroll.next_line_scroll_factor);
-    int origin_y = get_text_origin_y(canvas_size, render.font_ascent_px, render.font_descent_px);
-    origin_y -= text_height_above_active_line + next_line_scroll;
-
+    // [desktop lyrics] KTV 双行模式
     const int lyric_line_count = static_cast<int>(m_lyrics.lines.size());
-    for(int line_index = 0; line_index < lyric_line_count; line_index++)
+    std::tstring current_line;
+    std::tstring next_line;
+    if(scroll.active_line_index >= 0 && scroll.active_line_index < lyric_line_count)
     {
-        const LyricDataLine& line = m_lyrics.lines[line_index];
-        if(line_index == scroll.active_line_index)
-        {
-            const t_ui_color colour = lerp(hl_colour, past_text_colour, fade.next_line_scroll_factor);
-            render.brush->SetColor(colour_gdi2dx(colour));
-        }
-        else if(line_index == scroll.active_line_index + 1)
-        {
-            const t_ui_color colour = lerp(main_text_colour, hl_colour, fade.next_line_scroll_factor);
-            render.brush->SetColor(colour_gdi2dx(colour));
-        }
-        else if(line_index < scroll.active_line_index)
-        {
-            render.brush->SetColor(colour_gdi2dx(past_text_colour));
-        }
-        else
-        {
-            render.brush->SetColor(colour_gdi2dx(main_text_colour));
-        }
-
-        int wrapped_line_height = DrawWrappedLyricLine(render, canvas_size, line.text, origin_y);
-        if(wrapped_line_height == 0)
-        {
-            LOG_ERROR("Failed to draw synced text");
-            StopTimer();
-            break;
-        }
-
-        origin_y += wrapped_line_height;
+        current_line = m_lyrics.lines[static_cast<size_t>(scroll.active_line_index)].text;
     }
+    const int next_index = scroll.active_line_index + 1;
+    if(next_index >= 0 && next_index < lyric_line_count)
+    {
+        next_line = m_lyrics.lines[static_cast<size_t>(next_index)].text;
+    }
+    DrawKaraokeLinePair(render, canvas_size, current_line, next_line);
 }
 
 void ExternalLyricWindow::OnWindowDestroy()
@@ -1236,6 +1240,47 @@ void ExternalLyricWindow::compute_background_image()
     success = success
               && HR_SUCCESS(
                   m_d2d_dc->CreateBitmapFromWicBitmap(wic_bitmap.Get(), m_d2d_albumart_bitmap.GetAddressOf()));
+}
+
+// [desktop lyrics] 前台进入全屏时隐藏桌面歌词, 退出全屏后恢复
+void ExternalLyricWindow::on_panel_timer(UINT_PTR /*id_timer*/)
+{
+    if((cfg_desktop_hide_on_fullscreen.get_value() == 0) || !IsWindow())
+    {
+        return;
+    }
+    const HWND fg = ::GetForegroundWindow();
+    const bool was_hidden = m_hidden_for_fullscreen;
+    bool fullscreen_now = false;
+    if((fg != nullptr) && (fg != m_hWnd) && IsWindowVisible())
+    {
+        RECT win_rect = {};
+        if(::GetWindowRect(fg, &win_rect) != FALSE)
+        {
+            const HMONITOR mon = ::MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            if(mon != nullptr)
+            {
+                MONITORINFO mi = {};
+                mi.cbSize = sizeof(mi);
+                if(::GetMonitorInfo(mon, &mi) != FALSE)
+                {
+                    const LONG tolerance = 4;
+                    fullscreen_now = (win_rect.left <= mi.rcMonitor.left + tolerance) && (win_rect.top <= mi.rcMonitor.top + tolerance)
+                                     && (win_rect.right >= mi.rcMonitor.right - tolerance) && (win_rect.bottom >= mi.rcMonitor.bottom - tolerance);
+                }
+            }
+        }
+    }
+    if(fullscreen_now && !was_hidden)
+    {
+        m_hidden_for_fullscreen = true;
+        ::ShowWindow(m_hWnd, SW_HIDE);
+    }
+    else if(!fullscreen_now && was_hidden)
+    {
+        m_hidden_for_fullscreen = false;
+        ::ShowWindow(m_hWnd, SW_SHOWNA);
+    }
 }
 
 void SpawnExternalLyricWindow()
