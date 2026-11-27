@@ -1,0 +1,38 @@
+name: Build desktop-lyrics build (branch push)
+on:
+  push:
+    branches: ['**']
+
+jobs:
+  build:
+    name: Build x64
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Add MSBuild to the PATH
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57
+
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009d67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Build 64-bit binary
+        run: msbuild /r /m /p:Configuration=Release /p:Platform=x64 build\foo_openlyrics.sln
+
+      - name: Pack component
+        shell: bash
+        run: |
+          mkdir -p build_component_staging/x64
+          pushd build_component_staging
+          cp "../build/x64/Release/foo_openlyrics.dll" "x64/"
+          7z a -tzip "../foo_openlyrics-desktoplyric.fb2k-component" "."
+          popd
+          cp "./foo_openlyrics-desktoplyric.fb2k-component" "\$(pwd)"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: foobar2000-OpenLyrics-desktop-lyrics
+          path: foo_openlyrics-desktoplyric.fb2k-component
